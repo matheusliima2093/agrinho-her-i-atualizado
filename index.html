@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Agrinho — Herói do Campo</title>
+<style>
+  :root{ --bg:#0d1b1e; --ink:#f6efd9; --accent:#7ed957; }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:system-ui,Segoe UI,Roboto,sans-serif;}
+  .wrap{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.6rem;padding:1rem;}
+  h1{margin:.2rem 0;font-size:1.4rem;letter-spacing:.06em;color:var(--accent)}
+  p{margin:0;color:#cdbf9b;font-size:.85rem;text-align:center}
+  .stage{position:relative;}
+  canvas{display:block;background:#000;border:4px solid #7ed957;border-radius:10px;image-rendering:pixelated;box-shadow:0 10px 0 #0006;max-width:100%;height:auto;}
+  .ctrl{font-size:.78rem;color:#cdbf9b;text-align:center;max-width:760px}
+  kbd{background:#1f3036;border:1px solid #355;border-radius:4px;padding:0 .35rem;font-size:.75rem;color:#fff}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🌾 AGRINHO — Herói do Campo</h1>
+  <p>Defenda a lavoura das pragas e da poluição. 5 fases. 3 chefões. Tema: <b>Agrinho</b>.</p>
+  <div class="stage"><canvas id="game" width="800" height="480"></canvas></div>
+  <div class="ctrl">
+    <kbd>← →</kbd> andar &nbsp; <kbd>↑</kbd>/<kbd>Espaço</kbd> pular &nbsp;
+    <kbd>X</kbd>/<kbd>J</kbd>/<kbd>Z</kbd> atirar semente &nbsp; <kbd>Enter</kbd> começar/avançar &nbsp; <kbd>P</kbd> pausa
+  </div>
+</div>
+
+<script>
+"use strict";
+(() => {
+// ============================================================
+//  AGRINHO — Herói do Campo
+//  Plataforma 2D estilo Mega Man, 100% HTML5 Canvas, sem libs.
+// ============================================================
+
+const cvs = document.getElementById('game');
+const ctx = cvs.getContext('2d');
+const W = cvs.width, H = cvs.height;
+
+// ---------- Input ----------
+const keys = Object.create(null);
+const justPressed = Object.create(null);
+const blocked = new Set(['arrowleft','arrowright','arrowup','arrowdown',' ','space','x','z','j','enter','p','w','a','d']);
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (blocked.has(k)) e.preventDefault();
+  if (!keys[k]) justPressed[k] = true;
+  keys[k] = true;
+});
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+function pressed(...names){ for(const n of names) if (justPressed[n]) return true; return false; }
+function held(...names){ for(const n of names) if (keys[n]) return true; return false; }
+function clearJust(){ for(const k in justPressed) delete justPressed[k]; }
+
+// ---------- Util ----------
+const clamp = (v,a,b) => v < a ? a : v > b ? b : v;
+const rectsOverlap = (a,b) => a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y;
+
+// ---------- Tile World ----------
+const TS = 32; // tile size
+// Each level is a string array. Symbols:
+// '.' empty, '#' solid ground, '=' platform (one-way? we use solid), 'S' player spawn,
+// 'G' grasshopper, 'C' caterpillar, 'P' pollution cloud, 'R' rat, 'F' fly, 'B' boss spawn,
+// 'f' fruit (heal), 'x' exit flag (only if no boss), 'w' water hazard tile, 'T' trash hazard
+// Maps are 15 rows tall (15*32 = 480 = canvas height). Ground sits on the
+// bottom 3 rows so the player never sees a "floating" world. Floating
+// platforms ("====") are placed 2 tiles above the ground so the player can
+// always reach them with a normal jump. Gaps in the floor are at most 2
+// tiles wide so they can always be cleared.
+const LEVELS = [
+  { // 1 — Plantação
+    name: 'Fase 1 — Plantação',
+    theme: 'field',
+    intro: 'A lavoura está cheia de gafanhotos! Use sementes para defender o campo.',
+    boss: null,
+    map: [
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "............................f.................................f..............",
+      "...........====........................====..................................",
+      "..............................................................................",
+      "...S.....G.............G......f..............G............G..........G.....x..",
+      "##############.##########.###########.##########.###############.#############",
+      "##############.##########.###########.##########.###############.#############",
+      "##############.##########.###########.##########.###############.#############",
+    ],
+  },
+  { // 2 — Pomar
+    name: 'Fase 2 — Pomar',
+    theme: 'orchard',
+    intro: 'O pomar está infestado por lagartas e moscas. Proteja as frutas!',
+    boss: null,
+    map: [
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "............f..........................f.............................f.......",
+      "........====................====.................====................====....",
+      "..............F........................F.............................F.......",
+      "..............................................................................",
+      "...S....C............C........C........C..........C..........C............x..",
+      "###########.##########.############.##########.############.##################",
+      "##############################################################################",
+      "##############################################################################",
+    ],
+  },
+  { // 3 — Rio Poluído (BOSS: Nuvem Tóxica)
+    name: 'Fase 3 — Rio Poluído',
+    theme: 'river',
+    intro: 'O rio foi poluído! Atravesse e derrote a Nuvem Tóxica ☠',
+    boss: 'cloud',
+    map: [
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "............f...............f.................f..............................",
+      "........====............====................====.............................",
+      "..............................................................................",
+      "....................P...............P.................P......................",
+      "..............................................................................",
+      "...S................................................................B........",
+      "########.########.##########.##########.##########.########.##################",
+      "########w########w##########w##########w##########w########w##################",
+      "########w########w##########w##########w##########w########w##################",
+    ],
+  },
+  { // 4 — Lixão (BOSS: Rato Gigante)
+    name: 'Fase 4 — Lixão',
+    theme: 'dump',
+    intro: 'O lixão atrai pragas! Recicle e derrote o Rato Gigante 🐀',
+    boss: 'rat',
+    map: [
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      ".............f................f...............f..............................",
+      ".........====............====................====............................",
+      "..............................................................................",
+      ".............R..................R................R...........................",
+      "..............................................................................",
+      "...S..................F....................F.......................B.........",
+      "###########.##########.##############.##############.########.################",
+      "###########T##########T##############T##############T########T################",
+      "###########T##########T##############T##############T########T################",
+    ],
+  },
+  { // 5 — Fábrica (BOSS: Trator Fumacento)
+    name: 'Fase 5 — Fábrica Poluente',
+    theme: 'factory',
+    intro: 'Última fase! Pare o Trator Fumacento e salve o ar do campo 🚜',
+    boss: 'tractor',
+    map: [
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "..............................................................................",
+      "............f................P............f..............P...................",
+      ".........====...........================.................................====",
+      "..............................................................................",
+      "..............F....................F..................F......................",
+      "..............................................................................",
+      ".............................G...........R...........F.......................",
+      "...S.....G..........F................................................B.......",
+      "#########.##############.###########.##############.##############.###########",
+      "##############################################################################",
+      "##############################################################################",
+    ],
+  },
+];
+
+// ---------- Game State ----------
+let state = 'title'; // title | intro | play | levelClear | gameOver | win | paused
+let level = null;    // current level object
+let levelIdx = 0;
+let camera = { x: 0 };
+let solids = [];     // tile rects {x,y,w,h, hazard?}
+let exitRect = null;
+let bossSpawn = null;
+let bossInstance = null;
+let entities = [];   // enemies, pickups, projectiles
+let player = null;
+let messageTimer = 0;
+let message = '';
+
+// ---------- Player ----------
+function makePlayer(x,y){
+  return {
+    type:'player', x, y, w:22, h:28, vx:0, vy:0, onGround:false,
+    facing:1, hp:8, maxHp:8, invuln:0, fireCD:0, alive:true,
+  };
+}
+
+// ---------- Entities ----------
+function spawnFromMap(){
+  entities = [];
+  solids = [];
+  exitRect = null;
+  bossSpawn = null;
+  const m = level.map;
+  for (let r=0; r<m.length; r++){
+    for (let c=0; c<m[r].length; c++){
+      const ch = m[r][c];
+      const x = c*TS, y = r*TS;
+      switch(ch){
+        case '#': solids.push({x,y,w:TS,h:TS,kind:'ground'}); break;
+        case '=': solids.push({x,y,w:TS,h:TS/2,kind:'platform'}); break;
+        case 'w': solids.push({x,y,w:TS,h:TS,kind:'ground',hazard:'water'}); break;
+        case 'T': solids.push({x,y,w:TS,h:TS,kind:'ground',hazard:'trash'}); break;
+        case 'S': player = makePlayer(x, y-4); break;
+        case 'x': exitRect = {x:x+8,y:y-TS,w:16,h:TS+4}; break;
+        case 'B': bossSpawn = {x, y}; break;
+        case 'G': entities.push(makeHopper(x,y)); break;
+        case 'C': entities.push(makeCaterpillar(x,y)); break;
+        case 'P': entities.push(makePollution(x,y)); break;
+        case 'R': entities.push(makeRat(x,y)); break;
+        case 'F': entities.push(makeFly(x,y)); break;
+        case 'f': entities.push(makeFruit(x,y)); break;
+      }
+    }
+  }
+  if (!player) player = makePlayer(40, 100);
+  if (level.boss && bossSpawn){
+    bossInstance = makeBoss(level.boss, bossSpawn.x, bossSpawn.y);
+    entities.push(bossInstance);
+  } else {
+    bossInstance = null;
+  }
+}
+
+// Enemies — simple AI
+function makeHopper(x,y){ // grasshopper: hops
+  return {type:'enemy',kind:'hopper',x:x+4,y:y-4,w:24,h:24,vx:0,vy:0,hp:2,hopT: Math.random()*40, dir:-1, onGround:false};
+}
+function makeCaterpillar(x,y){
+  return {type:'enemy',kind:'cat',x:x+2,y:y+8,w:28,h:18,vx:-0.6,vy:0,hp:2,onGround:false,dir:-1};
+}
+function makePollution(x,y){ // floating cloud
+  return {type:'enemy',kind:'cloud',x,y:y+8,w:30,h:22,vx:-0.7,vy:0,t:Math.random()*Math.PI*2,baseY:y+8,hp:2};
+}
+function makeRat(x,y){
+  return {type:'enemy',kind:'rat',x,y,w:30,h:22,vx:-1.0,vy:0,hp:3,onGround:false,dir:-1};
+}
+function makeFly(x,y){
+  return {type:'enemy',kind:'fly',x,y,w:20,h:16,vx:0,vy:0,t:Math.random()*Math.PI*2,baseX:x,baseY:y,hp:1};
+}
+function makeFruit(x,y){
+  return {type:'pickup',kind:'fruit',x:x+6,y:y+8,w:18,h:18};
+}
+function makeBoss(kind,x,y){
+  if (kind==='cloud') return {type:'enemy',kind:'boss_cloud',x:x-40,y:y-80,w:80,h:60,vx:-1.2,vy:0,hp:18,maxHp:18,t:0,fireCD:60, boss:true};
+  if (kind==='rat')   return {type:'enemy',kind:'boss_rat',x:x-30,y:y-30,w:70,h:50,vx:-1.6,vy:0,hp:22,maxHp:22,onGround:false,dir:-1, boss:true, jumpCD:80};
+  if (kind==='tractor') return {type:'enemy',kind:'boss_tractor',x:x-30,y:y-40,w:88,h:60,vx:-1.3,vy:0,hp:26,maxHp:26,onGround:false,dir:-1,fireCD:90, boss:true};
+}
+
+// ---------- Physics ----------
+function moveWithCollision(ent, dx, dy, opts={}){
+  ent.x += dx;
+  for (const s of solids){
+    if (rectsOverlap(ent, s)){
+      if (dx > 0) ent.x = s.x - ent.w;
+      else if (dx < 0) ent.x = s.x + s.w;
+    }
+  }
+  ent.y += dy;
+  ent.onGround = false;
+  for (const s of solids){
+    if (rectsOverlap(ent, s)){
+      if (dy > 0){ ent.y = s.y - ent.h; ent.vy = 0; ent.onGround = true; if (s.hazard && ent.type==='player') hurtPlayer(2); }
+      else if (dy < 0){ ent.y = s.y + s.h; ent.vy = 0; }
+    }
+  }
+}
+
+function levelWidth(){ return level.map[0].length * TS; }
+function levelHeight(){ return level.map.length * TS; }
+
+// ---------- Damage ----------
+function hurtPlayer(dmg){
+  if (player.invuln > 0 || !player.alive) return;
+  player.hp -= dmg;
+  player.invuln = 60;
+  if (player.hp <= 0){
+    player.hp = 0; player.alive = false;
+    setTimeout(()=>{ state = 'gameOver'; }, 700);
+  }
+}
+function hurtEnemy(e, dmg){
+  e.hp -= dmg;
+  e.flash = 8;
+  if (e.hp <= 0){
+    e.dead = true;
+    if (e.boss){
+      // boss defeated → clear level
+      setTimeout(()=>{ if (state==='play') state = 'levelClear'; }, 400);
+    }
+  }
+}
+
+// ---------- Shooting ----------
+function playerShoot(){
+  if (player.fireCD > 0 || !player.alive) return;
+  player.fireCD = 18;
+  entities.push({
+    type:'bullet', friendly:true,
+    x: player.x + (player.facing>0 ? player.w : -6),
+    y: player.y + 10,
+    w: 10, h: 6,
+    vx: 7 * player.facing, vy: 0,
+    life: 70,
+  });
+}
+function enemyShoot(e, vx, vy){
+  entities.push({
+    type:'bullet', friendly:false,
+    x: e.x + e.w/2 - 5, y: e.y + e.h/2 - 3,
+    w: 10, h: 6, vx, vy, life: 140,
+  });
+}
+
+// ---------- Update ----------
+function updatePlayer(){
+  if (!player.alive){ player.vy += 0.5; player.y += player.vy; return; }
+  const left = held('arrowleft','a');
+  const right = held('arrowright','d');
+  const jump = pressed('arrowup','w',' ','space');
+  const shoot = pressed('x','z','j');
+  player.vx = left ? -3 : right ? 3 : 0;
+  if (left) player.facing = -1; else if (right) player.facing = 1;
+  if (jump && player.onGround){ player.vy = -9; }
+  player.vy += 0.5; if (player.vy > 12) player.vy = 12;
+
+  moveWithCollision(player, player.vx, 0);
+  moveWithCollision(player, 0, player.vy);
+
+  if (player.invuln > 0) player.invuln--;
+  if (player.fireCD > 0) player.fireCD--;
+  if (shoot) playerShoot();
+
+  // off-screen bottom
+  if (player.y > levelHeight() + 80){ hurtPlayer(999); }
+
+  // exit flag
+  if (exitRect && !bossInstance && rectsOverlap(player, exitRect)){
+    state = 'levelClear';
+  }
+}
+
+function updateEntity(e){
+  if (e.dead) return;
+  if (e.flash > 0) e.flash--;
+
+  if (e.type === 'bullet'){
+    e.x += e.vx; e.y += e.vy;
+    e.life--;
+    if (e.life <= 0 || e.x < camera.x - 60 || e.x > camera.x + W + 60) e.dead = true;
+    // hit solid
+    for (const s of solids){ if (rectsOverlap(e, s)) { e.dead = true; break; } }
+    if (e.dead) return;
+    if (e.friendly){
+      for (const o of entities){
+        if (o.dead || o.type !== 'enemy') continue;
+        if (rectsOverlap(e, o)){ hurtEnemy(o, 1); e.dead = true; break; }
+      }
+    } else {
+      if (rectsOverlap(e, player)){ hurtPlayer(1); e.dead = true; }
+    }
+    return;
+  }
+
+  if (e.type === 'pickup'){
+    if (rectsOverlap(e, player)){
+      player.hp = Math.min(player.maxHp, player.hp + 2);
+      e.dead = true;
+      message = '+2 ❤'; messageTimer = 60;
+    }
+    return;
+  }
+
+  if (e.type !== 'enemy') return;
+
+  // simple gravity-affected enemies
+  const gravityKinds = new Set(['hopper','cat','rat','boss_rat','boss_tractor']);
+  if (gravityKinds.has(e.kind)){
+    e.vy += 0.5; if (e.vy > 12) e.vy = 12;
+  }
+
+  switch(e.kind){
+    case 'hopper': {
+      e.hopT--;
+      if (e.onGround && e.hopT <= 0){
+        e.vy = -7;
+        const dx = (player.x + player.w/2) - (e.x + e.w/2);
+        e.vx = dx < 0 ? -2 : 2;
+        e.dir = e.vx < 0 ? -1 : 1;
+        e.hopT = 50 + Math.random()*30;
+      }
+      if (e.onGround) e.vx *= 0.6;
+      moveWithCollision(e, e.vx, 0);
+      moveWithCollision(e, 0, e.vy);
+      break;
+    }
+    case 'cat': {
+      moveWithCollision(e, e.vx, 0);
+      moveWithCollision(e, 0, e.vy);
+      // turn at wall or ledge
+      const ahead = { x: e.x + (e.vx<0? -2 : e.w), y: e.y + e.h + 2, w: 2, h: 2 };
+      let hasGround = false, blockedSide = false;
+      for (const s of solids){
+        if (rectsOverlap(ahead, s)) hasGround = true;
+        const side = { x: e.x + (e.vx<0? -2 : e.w), y: e.y+4, w: 2, h: e.h-6 };
+        if (rectsOverlap(side, s)) blockedSide = true;
+      }
+      if (!hasGround || blockedSide){ e.vx *= -1; e.dir *= -1; }
+      break;
+    }
+    case 'rat': {
+      e.vx = (player.x < e.x ? -1.6 : 1.6);
+      e.dir = e.vx < 0 ? -1 : 1;
+      moveWithCollision(e, e.vx, 0);
+      moveWithCollision(e, 0, e.vy);
+      break;
+    }
+    case 'cloud': {
+      e.t += 0.05;
+      e.x += e.vx;
+      e.y = e.baseY + Math.sin(e.t)*10;
+      if (e.x < -40) e.dead = true;
+      break;
+    }
+    case 'fly': {
+      e.t += 0.04;
+      e.x = e.baseX + Math.sin(e.t)*60;
+      e.y = e.baseY + Math.cos(e.t*1.3)*18;
+      break;
+    }
+    case 'boss_cloud': {
+      e.t += 0.03;
+      e.y = (bossSpawn.y - 80) + Math.sin(e.t)*40;
+      // hover near right of level
+      const targetX = bossSpawn.x - 60;
+      e.x += (targetX - e.x) * 0.01;
+      e.fireCD--;
+      if (e.fireCD <= 0){
+        e.fireCD = 80;
+        enemyShoot(e, -3, 1);
+        enemyShoot(e, -3, -1);
+      }
+      break;
+    }
+    case 'boss_rat': {
+      e.vx = (player.x < e.x ? -2.2 : 2.2);
+      e.dir = e.vx<0?-1:1;
+      e.jumpCD--;
+      if (e.onGround && e.jumpCD <= 0){ e.vy = -10; e.jumpCD = 70; }
+      moveWithCollision(e, e.vx, 0);
+      moveWithCollision(e, 0, e.vy);
+      break;
+    }
+    case 'boss_tractor': {
+      // patrol back/forth on top of ground; shoot smoke arcs
+      if (e.onGround){
+        e.vx = e.dir * 1.4;
+      }
+      moveWithCollision(e, e.vx, 0);
+      moveWithCollision(e, 0, e.vy);
+      // turn if hits a wall
+      let hitWall = false;
+      const probe = { x: e.x + (e.dir<0? -2 : e.w), y: e.y+8, w: 2, h: e.h-16 };
+      for (const s of solids){ if (rectsOverlap(probe, s)){ hitWall = true; break; } }
+      if (hitWall) e.dir *= -1;
+      // edge detection
+      const ahead = { x: e.x + (e.dir<0? -2 : e.w), y: e.y + e.h + 2, w: 2, h: 4 };
+      let hasGround = false;
+      for (const s of solids){ if (rectsOverlap(ahead, s)){ hasGround = true; break; } }
+      if (!hasGround && e.onGround) e.dir *= -1;
+      e.fireCD--;
+      if (e.fireCD <= 0){
+        e.fireCD = 90;
+        // smoke shot toward player
+        const dx = (player.x+player.w/2) - (e.x+e.w/2);
+        const dy = (player.y+player.h/2) - (e.y+e.h/2);
+        const d = Math.hypot(dx,dy) || 1;
+        enemyShoot(e, (dx/d)*3, (dy/d)*3 - 1);
+      }
+      break;
+    }
+  }
+
+  // enemy touches player
+  if (rectsOverlap(e, player)) hurtPlayer(e.boss ? 2 : 1);
+}
+
+function updateGame(){
+  if (state !== 'play') return;
+  updatePlayer();
+  for (const e of entities) updateEntity(e);
+  // cleanup
+  entities = entities.filter(e => !e.dead);
+
+  // camera follows
+  const target = clamp(player.x + player.w/2 - W/2, 0, levelWidth() - W);
+  camera.x += (target - camera.x) * 0.15;
+
+  if (messageTimer > 0) messageTimer--;
+}
+
+// ---------- Drawing ----------
+function drawBackground(){
+  const t = level.theme;
+  let top='#7ec8ff', bot='#cfeaa9';
+  if (t==='orchard'){ top='#ffd99b'; bot='#b9e07a'; }
+  if (t==='river'){ top='#6f7a52'; bot='#2f4a40'; }
+  if (t==='dump'){ top='#6a5a3a'; bot='#3a2f1a'; }
+  if (t==='factory'){ top='#3a3a4a'; bot='#1a1a22'; }
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,top); g.addColorStop(1,bot);
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+
+  // parallax
+  ctx.save();
+  const px = -camera.x * 0.3;
+  if (t==='field' || t==='orchard'){
+    ctx.fillStyle = t==='field' ? '#9ad36a' : '#c69a4a';
+    for (let i=0;i<8;i++){
+      const x = ((i*220 + px) % (W+220)) - 110;
+      ctx.beginPath();
+      ctx.moveTo(x, H-120);
+      ctx.quadraticCurveTo(x+80, H-200, x+160, H-120);
+      ctx.fill();
+    }
+  } else if (t==='river'){
+    ctx.fillStyle = '#3b6e57';
+    for (let i=0;i<6;i++){
+      const x = ((i*260 + px) % (W+260)) - 130;
+      ctx.fillRect(x, H-200, 14, 140);
+      ctx.beginPath(); ctx.arc(x+7, H-200, 24, 0, Math.PI*2); ctx.fill();
+    }
+  } else if (t==='dump'){
+    ctx.fillStyle = '#5a4a2a';
+    for (let i=0;i<10;i++){
+      const x = ((i*120 + px) % (W+120)) - 60;
+      ctx.fillRect(x, H-150, 60, 30);
+    }
+  } else if (t==='factory'){
+    ctx.fillStyle = '#2a2a36';
+    for (let i=0;i<6;i++){
+      const x = ((i*200 + px) % (W+200)) - 100;
+      ctx.fillRect(x, H-220, 70, 140);
+      ctx.fillRect(x+30, H-260, 12, 40);
+    }
+  }
+  ctx.restore();
+}
+
+function drawTiles(){
+  for (const s of solids){
+    const sx = s.x - camera.x;
+    if (sx + s.w < 0 || sx > W) continue;
+    if (s.hazard === 'water'){
+      ctx.fillStyle = '#3a6b8a';
+      ctx.fillRect(sx, s.y, s.w, s.h);
+      ctx.fillStyle = '#6fa3c4';
+      ctx.fillRect(sx, s.y, s.w, 4);
+    } else if (s.hazard === 'trash'){
+      ctx.fillStyle = '#6a4a22';
+      ctx.fillRect(sx, s.y, s.w, s.h);
+      ctx.fillStyle = '#9a7a3a';
+      ctx.fillRect(sx+4, s.y+4, 6, 6);
+      ctx.fillStyle = '#caa05a';
+      ctx.fillRect(sx+18, s.y+10, 8, 6);
+    } else if (s.kind === 'platform'){
+      ctx.fillStyle = '#7a4a1f';
+      ctx.fillRect(sx, s.y, s.w, s.h);
+      ctx.fillStyle = '#caa066';
+      ctx.fillRect(sx, s.y, s.w, 3);
+    } else {
+      // ground
+      const t = level.theme;
+      let top='#7a4a1f', body='#5a3414';
+      if (t==='field' || t==='orchard'){ top='#5fae3b'; body='#7a4a1f'; }
+      if (t==='river'){ top='#4a6a3a'; body='#2f3f24'; }
+      if (t==='dump'){ top='#7a6a3a'; body='#4a3a1a'; }
+      if (t==='factory'){ top='#5a5a66'; body='#2a2a32'; }
+      ctx.fillStyle = body; ctx.fillRect(sx, s.y, s.w, s.h);
+      ctx.fillStyle = top;  ctx.fillRect(sx, s.y, s.w, 6);
+    }
+  }
+}
+
+function drawExit(){
+  if (!exitRect || bossInstance) return;
+  const x = exitRect.x - camera.x, y = exitRect.y;
+  ctx.fillStyle = '#5a3414'; ctx.fillRect(x+6, y, 4, exitRect.h);
+  ctx.fillStyle = '#7ed957';
+  ctx.beginPath(); ctx.moveTo(x+10,y+4); ctx.lineTo(x+30,y+12); ctx.lineTo(x+10,y+20); ctx.closePath(); ctx.fill();
+}
+
+function drawPlayer(){
+  const x = player.x - camera.x, y = player.y;
+  if (player.invuln > 0 && Math.floor(player.invuln/4)%2===0 && player.alive) return;
+  // boots
+  ctx.fillStyle = '#2a1a08'; ctx.fillRect(x+2, y+24, 8, 4); ctx.fillRect(x+12, y+24, 8, 4);
+  // overalls
+  ctx.fillStyle = '#3a6e2a'; ctx.fillRect(x+2, y+14, 18, 12);
+  // shirt
+  ctx.fillStyle = '#f0e6cc'; ctx.fillRect(x+2, y+8, 18, 7);
+  // arms
+  ctx.fillStyle = '#f0e6cc';
+  if (player.facing > 0){
+    ctx.fillRect(x+18, y+10, 4, 8);
+    // gun (sementeira)
+    ctx.fillStyle = '#3a2a14'; ctx.fillRect(x+22, y+11, 7, 5);
+    ctx.fillStyle = '#caa066'; ctx.fillRect(x+28, y+12, 2, 3);
+  } else {
+    ctx.fillRect(x, y+10, 4, 8);
+    ctx.fillStyle = '#3a2a14'; ctx.fillRect(x-7, y+11, 7, 5);
+    ctx.fillStyle = '#caa066'; ctx.fillRect(x-8, y+12, 2, 3);
+  }
+  // head
+  ctx.fillStyle = '#f3c79b'; ctx.fillRect(x+5, y+2, 12, 8);
+  // hat
+  ctx.fillStyle = '#d9b365'; ctx.fillRect(x+2, y, 18, 3); ctx.fillRect(x+6, y-3, 10, 3);
+  // eye
+  ctx.fillStyle = '#000'; ctx.fillRect(player.facing>0 ? x+13 : x+7, y+5, 2, 2);
+}
+
+function drawEnemy(e){
+  const x = e.x - camera.x, y = e.y;
+  if (x + e.w < -10 || x > W+10) return;
+  if (e.flash > 0){ ctx.globalAlpha = 0.6; }
+  switch(e.kind){
+    case 'hopper': {
+      ctx.fillStyle = '#5fae3b'; ctx.fillRect(x+2, y+8, 20, 12);
+      ctx.fillStyle = '#3f7e22'; ctx.fillRect(x, y+18, 6, 4); ctx.fillRect(x+18, y+18, 6, 4);
+      ctx.fillStyle = '#caa066'; ctx.fillRect(x+4, y+4, 16, 6);
+      ctx.fillStyle = '#000'; ctx.fillRect(e.dir<0? x+5 : x+17, y+6, 2, 2);
+      break;
+    }
+    case 'cat': {
+      ctx.fillStyle = '#cfae3b';
+      for (let i=0;i<5;i++) ctx.fillRect(x + i*5 + 1, y+4, 5, 12);
+      ctx.fillStyle = '#000'; ctx.fillRect(e.dir<0? x+2 : x+22, y+8, 2, 2);
+      break;
+    }
+    case 'cloud': {
+      ctx.fillStyle = '#8a7a4a';
+      ctx.beginPath();
+      ctx.arc(x+10, y+12, 10, 0, Math.PI*2);
+      ctx.arc(x+20, y+10, 12, 0, Math.PI*2);
+      ctx.arc(x+8, y+18, 8, 0, Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle = '#3b3a1e'; ctx.font='bold 10px sans-serif'; ctx.fillText('☠', x+12, y+14);
+      break;
+    }
+    case 'rat': {
+      ctx.fillStyle = '#7a6a5a'; ctx.fillRect(x+2, y+6, 24, 14);
+      ctx.fillStyle = '#4a3a2a'; ctx.fillRect(e.dir<0? x : x+26, y+10, 4, 8);
+      ctx.fillStyle = '#000'; ctx.fillRect(e.dir<0? x+4 : x+22, y+9, 2, 2);
+      ctx.strokeStyle='#4a3a2a'; ctx.beginPath(); ctx.moveTo(e.dir<0? x+26 : x+4, y+18); ctx.lineTo(e.dir<0? x+34 : x-4, y+22); ctx.stroke();
+      break;
+    }
+    case 'fly': {
+      ctx.fillStyle = '#222'; ctx.fillRect(x+4, y+6, 12, 6);
+      ctx.fillStyle = 'rgba(200,220,255,0.7)';
+      ctx.beginPath(); ctx.ellipse(x+6, y+4, 6, 3, 0, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(x+14, y+4, 6, 3, 0, 0, Math.PI*2); ctx.fill();
+      break;
+    }
+    case 'boss_cloud': {
+      ctx.fillStyle = '#6b6230';
+      ctx.beginPath();
+      ctx.arc(x+25, y+30, 26, 0, Math.PI*2);
+      ctx.arc(x+55, y+25, 28, 0, Math.PI*2);
+      ctx.arc(x+45, y+45, 22, 0, Math.PI*2);
+      ctx.arc(x+15, y+45, 18, 0, Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font='bold 28px sans-serif'; ctx.fillText('☠', x+30, y+40);
+      drawBossBar(e);
+      break;
+    }
+    case 'boss_rat': {
+      ctx.fillStyle = '#6a4a2a'; ctx.fillRect(x+4, y+10, 60, 36);
+      ctx.fillStyle = '#3a2a18'; ctx.fillRect(e.dir<0? x : x+62, y+16, 10, 16);
+      ctx.fillStyle = '#fff'; ctx.fillRect(e.dir<0? x+8 : x+54, y+18, 4, 4);
+      ctx.fillStyle = '#000'; ctx.fillRect(e.dir<0? x+9 : x+55, y+19, 2, 2);
+      // teeth
+      ctx.fillStyle='#fff'; ctx.fillRect(e.dir<0? x+4 : x+62, y+30, 4, 4);
+      drawBossBar(e);
+      break;
+    }
+    case 'boss_tractor': {
+      // body
+      ctx.fillStyle = '#c1432e'; ctx.fillRect(x+10, y+18, 70, 30);
+      // cabin
+      ctx.fillStyle = '#7a2718'; ctx.fillRect(x+20, y+4, 30, 18);
+      ctx.fillStyle = '#88c5e0'; ctx.fillRect(x+24, y+8, 22, 10);
+      // wheels
+      ctx.fillStyle = '#222'; ctx.beginPath(); ctx.arc(x+22, y+54, 10, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x+68, y+54, 14, 0, Math.PI*2); ctx.fill();
+      // smoke pipe
+      ctx.fillStyle = '#444'; ctx.fillRect(x+58, y, 8, 18);
+      ctx.fillStyle = 'rgba(120,110,100,0.7)';
+      ctx.beginPath(); ctx.arc(x+62, y-6, 8, 0, Math.PI*2); ctx.fill();
+      drawBossBar(e);
+      break;
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawPickup(p){
+  const x = p.x - camera.x, y = p.y;
+  // apple
+  ctx.fillStyle = '#d23a3a';
+  ctx.beginPath(); ctx.arc(x+9, y+10, 8, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#3a8a3a'; ctx.fillRect(x+8, y+2, 3, 3);
+  ctx.strokeStyle='#5a2a08'; ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(x+10,y+4); ctx.lineTo(x+10,y); ctx.stroke();
+}
+
+function drawBullet(b){
+  const x = b.x - camera.x, y = b.y;
+  if (b.friendly){
+    // seed
+    ctx.fillStyle = '#caa066';
+    ctx.beginPath(); ctx.ellipse(x+5, y+3, 6, 3.5, 0, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#5a3a14'; ctx.fillRect(x+3, y+2, 2, 2);
+  } else {
+    ctx.fillStyle = '#7a8a4a';
+    ctx.beginPath(); ctx.arc(x+5, y+3, 5, 0, Math.PI*2); ctx.fill();
+  }
+}
+
+function drawBossBar(e){
+  // top bar
+  const w = 240, h = 12, x = W - w - 16, y = 12;
+  ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(x-3, y-3, w+6, h+6);
+  ctx.fillStyle = '#444'; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = '#d23a3a'; ctx.fillRect(x, y, w * (e.hp / e.maxHp), h);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 11px sans-serif';
+  const label = e.kind === 'boss_cloud' ? 'NUVEM TÓXICA' : e.kind === 'boss_rat' ? 'RATO GIGANTE' : 'TRATOR FUMACENTO';
+  ctx.fillText(label, x, y - 4);
+}
+
+function drawHUD(){
+  // hp hearts
+  for (let i=0; i<player.maxHp/2; i++){
+    const x = 12 + i*22, y = 12;
+    ctx.fillStyle = '#400'; ctx.fillRect(x, y, 18, 16);
+    const filled = clamp(player.hp - i*2, 0, 2);
+    if (filled > 0){
+      ctx.fillStyle = '#e64a4a';
+      ctx.fillRect(x+1, y+1, filled === 2 ? 16 : 8, 14);
+    }
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.strokeRect(x+.5, y+.5, 17, 15);
+  }
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 12px sans-serif';
+  ctx.fillText(level.name, 12, 44);
+
+  if (messageTimer > 0){
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(W/2-60, 16, 120, 22);
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText(message, W/2, 32);
+    ctx.textAlign = 'left';
+  }
+}
+
+function drawOverlay(title, lines, hint){
+  ctx.fillStyle = 'rgba(0,0,0,0.7)';
+  ctx.fillRect(0,0,W,H);
+  ctx.fillStyle = '#7ed957';
+  ctx.font = 'bold 28px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(title, W/2, H/2 - 60);
+  ctx.fillStyle = '#fff'; ctx.font = '14px system-ui, sans-serif';
+  lines.forEach((ln, i) => ctx.fillText(ln, W/2, H/2 - 20 + i*22));
+  ctx.fillStyle = '#cdbf9b';
+  ctx.fillText(hint, W/2, H/2 + 80);
+  ctx.textAlign = 'left';
+}
+
+function render(){
+  if (!level || !player){
+    // Title screen background
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'#7ec8ff'); g.addColorStop(1,'#cfeaa9');
+    ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+  } else {
+    drawBackground();
+    drawTiles();
+    drawExit();
+    for (const e of entities){
+      if (e.dead) continue;
+      if (e.type === 'enemy') drawEnemy(e);
+      else if (e.type === 'pickup') drawPickup(e);
+      else if (e.type === 'bullet') drawBullet(e);
+    }
+    drawPlayer();
+    drawHUD();
+  }
+
+
+  if (state === 'title'){
+    drawOverlay('AGRINHO — Herói do Campo',
+      ['Defenda o campo das pragas e da poluição.',
+       '5 fases • 3 chefões • Tema: Agrinho',
+       '',
+       'Setas para mover • Espaço pular • X atirar'],
+      'Pressione ENTER para começar');
+  } else if (state === 'intro'){
+    drawOverlay(level.name, [level.intro], 'Pressione ENTER');
+  } else if (state === 'levelClear'){
+    drawOverlay('Fase Concluída!',
+      [levelIdx+1 < LEVELS.length ? 'Você protegeu mais um pedaço do campo!' : 'Você salvou TODO o campo!'],
+      levelIdx+1 < LEVELS.length ? 'Pressione ENTER para a próxima fase' : 'Pressione ENTER para ver o final');
+  } else if (state === 'gameOver'){
+    drawOverlay('Game Over',
+      ['As pragas tomaram conta...', 'Mas todo bom fazendeiro tenta de novo!'],
+      'Pressione ENTER para tentar a fase de novo');
+  } else if (state === 'win'){
+    drawOverlay('🌱 VITÓRIA! 🌱',
+      ['Você é o(a) Herói(na) do Campo!',
+       'Agricultura forte e sustentável vence sempre.',
+       '— Concurso Agrinho —'],
+      'Pressione ENTER para jogar de novo');
+  } else if (state === 'paused'){
+    drawOverlay('Pausado', [''], 'Pressione P para continuar');
+  }
+}
+
+// ---------- Flow ----------
+function loadLevel(i){
+  levelIdx = i;
+  level = LEVELS[i];
+  camera.x = 0;
+  spawnFromMap();
+  state = 'intro';
+}
+
+function handleMeta(){
+  if (state === 'title' && pressed('enter')){ loadLevel(0); }
+  else if (state === 'intro' && pressed('enter')){ state = 'play'; }
+  else if (state === 'play' && pressed('p')){ state = 'paused'; }
+  else if (state === 'paused' && pressed('p')){ state = 'play'; }
+  else if (state === 'levelClear' && pressed('enter')){
+    if (levelIdx+1 < LEVELS.length) loadLevel(levelIdx+1);
+    else state = 'win';
+  }
+  else if (state === 'gameOver' && pressed('enter')){ loadLevel(levelIdx); }
+  else if (state === 'win' && pressed('enter')){ loadLevel(0); }
+}
+
+// ---------- Main Loop ----------
+function frame(){
+  handleMeta();
+  updateGame();
+  render();
+  clearJust();
+  requestAnimationFrame(frame);
+}
+frame();
+
+})();
+</script>
+</body>
+</html>
